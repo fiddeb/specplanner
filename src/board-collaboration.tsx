@@ -1,17 +1,17 @@
 import { useState } from "react";
-import { Excalidraw, restoreElements } from "@excalidraw/excalidraw";
-import type { ExcalidrawInitialDataState } from "@excalidraw/excalidraw/types";
+import { Excalidraw } from "@excalidraw/excalidraw";
 import type { PanelClient } from "./panel-client.js";
-import { boardSchema, proposalSchema, proposalSummarySchema, type BoardProposal, type ProposalSummary } from "./board-model.js";
+import { boardSchema, proposalSchema, proposalSummarySchema, type Board, type BoardProposal, type ProposalSummary } from "./board-model.js";
+import { restoreBoardElements } from "./board-restoration.js";
 import type { Page } from "./panel-reading.js";
 
-export function BoardCollaboration({ app, revision, dirty, busy, setBusy, reload, theme }: {
+export function BoardCollaboration({ app, revision, dirty, busy, setBusy, showBoard, theme }: {
   app: PanelClient; revision: number; dirty: boolean; busy: boolean; setBusy: (value: boolean) => void;
-  reload: () => Promise<void>; theme: "light" | "dark";
+  showBoard: (board: Board) => void; theme: "light" | "dark";
 }) {
   const [proposals, setProposals] = useState<ProposalSummary[]>([]);
   const [proposalPage, setProposalPage] = useState<Page<ProposalSummary>>();
-  const [selected, setSelected] = useState<BoardProposal>();
+  const [selected, setSelected] = useState<BoardProposal & { elements: ReturnType<typeof restoreBoardElements> }>();
   const [request, setRequest] = useState("");
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
@@ -64,8 +64,10 @@ export function BoardCollaboration({ app, revision, dirty, busy, setBusy, reload
     {dirty && <p>Save your board before sending it to Codex or applying a proposal.</p>}
     <ul>{proposals.map(proposal => <li key={proposal.id}>
       <button disabled={busy} onClick={() => void run(async () => {
+        setSelected(undefined);
         const result = await call("read_board_proposal", { id: proposal.id });
-        setSelected(proposalSchema.parse((result.structuredContent as { result: unknown }).result));
+        const loaded = proposalSchema.parse((result.structuredContent as { result: unknown }).result);
+        setSelected({ ...loaded, elements: restoreBoardElements(loaded.scene) });
       })}>{proposal.summary}</button>
       <small> Based on v{proposal.baseRevision}{proposal.baseRevision !== revision ? " · Outdated" : " · Ready for review"}</small>
     </li>)}</ul>
@@ -73,12 +75,14 @@ export function BoardCollaboration({ app, revision, dirty, busy, setBusy, reload
     {selected && <div>
       <p>{selected.summary}</p><p>This preview replaces the whole saved scene when applied. Previous saved versions are retained.</p>
       <div className="proposal-canvas"><Excalidraw key={selected.id} theme={theme} langCode="en" viewModeEnabled
-        initialData={{ elements: restoreElements(selected.scene.elements as ExcalidrawInitialDataState["elements"], null), scrollToContent: true }}
+        initialData={{ elements: selected.elements, scrollToContent: true }}
         UIOptions={{ tools: { image: false }, canvasActions: { loadScene: false, saveToActiveFile: false, export: false } }} validateEmbeddable={() => false} /></div>
       <div className="board-actions"><button disabled={busy || dirty || selected.baseRevision !== revision} onClick={() => void run(async () => {
         const result = await call("apply_board_proposal", { id: selected.id });
-        boardSchema.parse(result.structuredContent);
-        setSelected(undefined); await reload(); setStatus("Proposal applied and saved.");
+        setSelected(undefined);
+        try { showBoard(boardSchema.parse(result.structuredContent)); }
+        catch { throw new Error("The proposal was saved, but the drawing could not refresh. Return to the drawing and choose Reload saved."); }
+        setStatus("Proposal applied and saved.");
       })}>Apply to board</button><button disabled={busy} onClick={() => setSelected(undefined)}>Close preview</button></div>
     </div>}
     {status && <p role="status">{status}</p>}
