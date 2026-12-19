@@ -1,11 +1,14 @@
 import { z } from "zod";
-import { changeInput, changePathInput, commentReadInput, documentReadOutput, pagesInput as pages, projectDocumentReadOutput, textInput as text } from "./tool-schemas.js";
+import { changeInput, changePathInput, commentReadInput, documentReadOutput, explicitWorkspacePathInput, pagesInput as pages, projectDocumentReadOutput, targetRefInput, taskIdInput, textInput as text, verificationCheckInput } from "./tool-schemas.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { registerAppTool } from "@modelcontextprotocol/ext-apps/server";
 import { OpenSpecWorkspace } from "./openspec.js";
 import { ContextReader, type DocumentReadInput } from "./context-reader.js";
 import { ArchiveService } from "./archive.js";
 import { digest, page, type PageInput, type TextInput } from "./context.js";
+import { integrationStatus, type IntegrationStatusInput } from "./integration-status.js";
+import { recordVerification, verificationStatus, type RecordVerificationInput, type VerificationStatusInput } from "./verification-status.js";
+import { projectStatus, type ProjectStatusInput } from "./project-status.js";
 
 // Structured content is the data contract. Do not duplicate whole documents in text blocks.
 export const reply = (result: unknown) => ({ content: [{ type: "text" as const, text: "Result in structuredContent.result." }], structuredContent: { result } });
@@ -30,6 +33,66 @@ export function registerContextTools(server: McpServer, workspaceInput: { worksp
     if (revision === knownRevision) return reply({ id, revision, unchanged: true });
     return reply({ ...status, review: manifest.review, tasks: { status: status.tasks.status, total: status.tasks.total, completed: status.tasks.completed, remaining: status.tasks.total - status.tasks.completed, unreadable: status.tasks.unreadable.length }, evidence: page(status.evidence, {}, revision), deltaSpecs: page(status.deltaSpecs, {}, revision), revision, unchanged: false });
   });
+  registerAppTool(server, "integration_status", {
+    description: "Read-only cross-worktree comparison of active OpenSpec changes against a pinned Git target commit. Requires explicit workspacePath and targetRef (including a target without its own checkout). Discrepancies-first by default; filter one change with change_id or include matched entries with includeMatched. Uses merge bases to separate older copies from new work, separates committed state from local uncommitted changes, and reflects exact full-scope verified target-commit assessments when present while keeping targetStatus='unverified' otherwise. Never fetches, checks out, writes, or executes repository code.",
+    inputSchema: {
+      workspacePath: explicitWorkspacePathInput,
+      targetRef: targetRefInput,
+      change_id: changeInput.optional().describe("Optional single active OpenSpec change ID to inspect. When set, only that change is evaluated and returned even if matched."),
+      includeMatched: z.boolean().optional().describe("Include clean matched/unchanged changes and worktrees; defaults to false (discrepancies-first)."),
+      maxChanges: z.number().int().min(1).max(50).optional().describe("Maximum change entries returned, 1–50; defaults to 20. Overflow is reported in omissions."),
+      maxWorktrees: z.number().int().min(1).max(50).optional().describe("Maximum worktree entries returned per change, 1–50; defaults to 20. Overflow is reported in omissions."),
+      maxTaskDiffs: z.number().int().min(1).max(100).optional().describe("Maximum differing task IDs returned per worktree comparison, 1–100; defaults to 20. Overflow is reported in omissions."),
+      knownRevision: z.string().optional().describe("Revision from an earlier integration_status response for the same workspace and query; a match returns a compact unchanged summary."),
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+    _meta,
+  }, async ({ workspacePath, ...input }: { workspacePath: string } & IntegrationStatusInput) => reply(await integrationStatus(new OpenSpecWorkspace(workspacePath), input, data)));
+  registerAppTool(server, "record_verification", {
+    description: "Record an explicit caller-supplied verification assessment bound to a pinned Git target commit, repository ID, OpenSpec change_id, optional task_id, and OpenSpec change content digest. Persists strictly outside the Git repository in SpecPlanner's private data directory using atomic writes; never mutates repository files, executes repository code, independently proves checks, or triggers archive. Every evidence path must exist as a regular non-symlink blob under openspec/changes/<change_id>/ in target.commit.",
+    inputSchema: {
+      workspacePath: explicitWorkspacePathInput,
+      targetRef: targetRefInput,
+      change_id: changeInput,
+      task_id: taskIdInput.nullable().optional(),
+      outcome: z.enum(["verified", "failed", "inconclusive"]).describe("Caller-assessed verification outcome on target.commit."),
+      scope: z.enum(["full", "partial"]).describe("Scope of verification on target.commit. Only 'full' with outcome='verified' establishes targetStatus='verified'; 'partial' (e.g. reduced_load) never establishes full target acceptance."),
+      scopeNote: z.string().min(1).max(200).optional().describe("Optional scope qualification, such as 'reduced_load' or 'unit_tests_only'."),
+      summary: z.string().min(1).max(10000).describe("Non-empty English summary of caller-observed verification outcomes and limits."),
+      evidencePaths: z.array(z.string().min(1).max(1000)).max(100).describe("Relative file paths under openspec/changes/<change_id>/ verified to exist as regular non-symlink blobs in target.commit; at least one path is required when outcome='verified'."),
+      checks: z.array(verificationCheckInput).max(50).optional().describe("Optional structured list of checks executed by the caller."),
+      notes: z.string().max(4000).optional().describe("Optional caller notes or caveats."),
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+    _meta,
+  }, async ({ workspacePath, ...input }: { workspacePath: string } & RecordVerificationInput) => reply(await recordVerification(new OpenSpecWorkspace(workspacePath), input, data)));
+  registerAppTool(server, "verification_status", {
+    description: "Read-only evaluation of caller-recorded target-commit verification assessments for a pinned targetRef, change_id, and optional task_id. Returns targetStatus='verified' (targetVerified=true, fullAcceptanceMet=true) ONLY when the latest exact full-scope assessment matches (repositoryId, targetCommit, change_id, task_id scope, changeContentDigest) with outcome='verified'. Partial assessments report targetStatus='partial' (fullAcceptanceMet=false). Assessments on other commits never verify target.commit and appear separately in otherCommitAssessments with Git ancestry and caveats. Candidate evidence files in target.commit are reported separately as unassessed hints.",
+    inputSchema: {
+      workspacePath: explicitWorkspacePathInput,
+      targetRef: targetRefInput,
+      change_id: changeInput,
+      task_id: taskIdInput.nullable().optional(),
+      maxOtherAssessments: z.number().int().min(1).max(50).optional().describe("Maximum non-target commit assessments returned, 1–50; defaults to 20. Overflow is reported in omissions."),
+      knownRevision: z.string().optional().describe("Revision from an earlier verification_status response for the same workspace and query; a match returns a compact unchanged summary."),
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+    _meta,
+  }, async ({ workspacePath, ...input }: { workspacePath: string } & VerificationStatusInput) => reply(await verificationStatus(new OpenSpecWorkspace(workspacePath), input, data)));
+  registerAppTool(server, "project_status", {
+    description: "Read-only cross-change rollup combining cross-worktree Git integration status and target-commit verification across active OpenSpec changes against a pinned targetRef. Returns compact, deterministic, discrepancies-first per-change entries keeping four dimensions separate: target planning/task checklists, Git integration summary, OpenSpec content equivalence, and target verification status. Never collapses them into a single 'done' flag and never fetches, checks out, writes repository files, or executes code.",
+    inputSchema: {
+      workspacePath: explicitWorkspacePathInput,
+      targetRef: targetRefInput,
+      includeMatched: z.boolean().optional().describe("Include changes that are cleanly matched across worktrees, complete in target planning/tasks, and verified on target.commit; defaults to false (discrepancies-first)."),
+      maxChanges: z.number().int().min(1).max(50).optional().describe("Maximum change entries returned, 1–50; defaults to 20. Overflow is reported in omissions."),
+      maxWorktrees: z.number().int().min(1).max(50).optional().describe("Maximum worktree entries returned per change, 1–50; defaults to 20. Overflow is reported in omissions."),
+      maxTaskDiffs: z.number().int().min(1).max(100).optional().describe("Maximum differing task IDs returned per change and worktree, 1–100; defaults to 20. Overflow is reported in omissions."),
+      knownRevision: z.string().optional().describe("Revision from an earlier project_status response for the same workspace and query; a match returns a compact unchanged summary."),
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+    _meta,
+  }, async ({ workspacePath, ...input }: { workspacePath: string } & ProjectStatusInput) => reply(await projectStatus(new OpenSpecWorkspace(workspacePath), input, data)));
   registerAppTool(server, "archive_change", {
     description: "Explicit closeout: preview simulates official sync+archive in a temporary repo; inspect/read exposes every original input and exact spec diff. Resolve overlaps/dependencies, verify implementation using saved evidence, then explicitly apply the token with review confirmations. Concurrent edits invalidate previews. result reports actual mutations and recovery. Never archives from validation or task completion alone.",
     inputSchema: { workspacePath: z.string().min(1).describe("Trusted absolute repository path from this chat. Required for every archive action; personal storage and implicit workspace defaults are not accepted."), action: z.enum(["preview", "inspect", "read", "apply", "result"]).describe("preview creates a review token for id; inspect lists a token section; read retrieves a token file; apply archives the reviewed token with verification; result retrieves the operation outcome."), id: changeInput.optional().describe("Active change ID, required only for preview. All later actions use its returned token."), token: z.string().optional().describe("Opaque token returned by preview in this workspace, required for inspect/read/apply/result. Changed inputs invalidate it; create and review a fresh preview."),

@@ -3,12 +3,13 @@ import { fullText, type Page } from "./panel-reading.js";
 import { DocumentEditor } from "./document-editor.js";
 import type { ReviewComment } from "./document-store.js";
 import { MarkdownDocument } from "./markdown-document.js";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { PanelClient } from "./panel-client.js";
 type Workspace = { configured: boolean; name?: string; path?: string; activeChanges: number; changes: string[]; documents?: { path: string; category: string }[] };
 type LibraryDocument = { path: string; category: string };
 type Change = { id: string; documents: { path: string }[]; page: Page<{ path: string }> };
-export function Plan({ app }: { app: PanelClient | null }) {
+export function Plan({ app, requestedChange }: { app: PanelClient | null; requestedChange?: { id: string; nonce: number } }) {
+  const handledRequest = useRef(0);
   const [dirtyPaths, setDirtyPaths] = useState<Record<string, boolean>>({});
   const [generation, setGeneration] = useState(0);
   const hasDrafts = Object.values(dirtyPaths).some(Boolean);
@@ -60,16 +61,34 @@ export function Plan({ app }: { app: PanelClient | null }) {
     setActivePath(first?.path ?? ""); setOpenedPaths(first ? [first.path] : []); setBrowse(false);
   }
   useEffect(() => { if (app) void run(refresh); }, [app]);
+  useEffect(() => {
+    if (!requestedChange || !workspace?.configured || requestedChange.nonce === handledRequest.current) return;
+    if (hasDrafts) {
+      handledRequest.current = requestedChange.nonce;
+      setError(`Save or discard drafts before opening ${requestedChange.id}.`);
+      return;
+    }
+    if (busy) return;
+    handledRequest.current = requestedChange.nonce;
+    const needsRefresh = !workspace.changes.includes(requestedChange.id);
+    void run(async () => {
+      if (needsRefresh) await refresh();
+      await open(requestedChange.id);
+    });
+  }, [requestedChange, workspace?.configured, workspace?.changes, hasDrafts, busy]);
   if (!app) return <p>Open the installed plugin to read project documents.</p>;
   if (!workspace?.configured) return <section><p>{busy ? "Loading workspace…" : "Choose a repository above to read its OpenSpec documents."}</p>{error && <p role="alert">{error}</p>}</section>;
+  const visibleChanges = selected && !workspace.changes.includes(selected.id)
+    ? [selected.id, ...workspace.changes]
+    : workspace.changes;
   return <section className={`plan-pane document-workspace ${browse ? "is-browsing" : "is-reading"}`}>
     <div className="reader-toolbar"><button aria-expanded={browse} onClick={() => setBrowse(value => !value)}>{browse ? "Hide documents" : "Browse documents"}</button><span>{workspace.name}</span><button disabled={busy || hasDrafts} onClick={() => void run(async () => { await refresh(); if (selected) await open(selected.id); })}>Refresh</button></div>
     {error && <p role="alert">{error}</p>}
     <div className="reader-layout">
       <aside className="document-browser" aria-label="OpenSpec documents">
         <h2>Changes</h2>
-        {workspace.activeChanges === 0 && <p>No active changes.</p>}
-        <ul>{workspace.changes.map(id => <li key={id}><button aria-pressed={selected?.id === id} disabled={busy || hasDrafts} onClick={() => void run(() => open(id))}>{id}</button>{selected?.id === id && <ul>{selected.documents.map(document => <li key={document.path}><button disabled={busy} aria-pressed={!projectDocument && activePath === document.path} onClick={() => showDocument(document.path)}>{document.path}{dirtyPaths[document.path] ? " · Draft" : ""}</button></li>)}</ul>}</li>)}</ul>
+        {workspace.activeChanges === 0 && !selected && <p>No active changes.</p>}
+        <ul>{visibleChanges.map(id => <li key={id}><button aria-pressed={selected?.id === id} disabled={busy || hasDrafts} onClick={() => void run(() => open(id))}>{id}</button>{selected?.id === id && <ul>{selected.documents.map(document => <li key={document.path}><button disabled={busy} aria-pressed={!projectDocument && activePath === document.path} onClick={() => showDocument(document.path)}>{document.path}{dirtyPaths[document.path] ? " · Draft" : ""}</button></li>)}</ul>}</li>)}</ul>
         {changePage?.hasMore && <button disabled={busy} onClick={() => void run(async () => {
           const next = (await call("list_changes", { cursor: changePage.nextCursor })).result as Page<string>;
           setChangePage(next); setWorkspace(previous => previous && { ...previous, changes: [...previous.changes, ...next.items] });

@@ -87,6 +87,7 @@ html[data-embedded="true"] .board-actions { flex-shrink:0; }
 html[data-embedded="true"] .board-canvas { flex:1; height:auto; min-height:0; }
 html[data-embedded="true"] .board-review { flex:1; min-height:0; overflow:auto; overscroll-behavior:contain; margin-top:0; }
 html[data-embedded="true"] .plan-view,
+html[data-embedded="true"] .status-view,
 html[data-embedded="true"] .planner > section { flex:1; min-height:0; overflow:auto; overscroll-behavior:contain; }
 html[data-embedded="true"] .planner > footer { padding-top:6px; }
 
@@ -174,3 +175,67 @@ html[data-embedded="true"] .plan-view { display:flex; flex-direction:column; ove
 .validation-result { max-height:360px; overflow:auto; overflow-wrap:anywhere; }
 
 :root[data-host="orca"] { color-scheme: light dark; --color-background-primary:var(--orca-background); --color-background-secondary:var(--orca-secondary); --color-background-tertiary:var(--orca-muted); --color-text-primary:var(--orca-foreground); --color-text-secondary:var(--orca-muted-foreground); --color-text-tertiary:var(--orca-muted-foreground); --color-border-primary:var(--orca-border); --color-ring-primary:var(--orca-ring); }
+
+/* Status tab: cross-worktree Git integration, verification, and four-dimension rollup. */
+.status-pane { padding:12px 0 32px; display:grid; gap:16px; }
+.status-empty { margin:16px 0; border:1px solid var(--color-border-primary); border-radius:12px; padding:20px; }
+.status-empty h2 { font-size:17px; margin:8px 0; }
+.status-empty p { color:var(--color-text-secondary); font-size:14px; line-height:1.6; margin:8px 0; }
+.status-toolbar, .status-task-filter { display:flex; flex-wrap:wrap; align-items:end; gap:10px; }
+.status-pane label { display:grid; gap:4px; font-size:12px; color:var(--color-text-secondary); }
+.status-pane input:not([type="checkbox"]), .status-pane select, .status-pane textarea, .status-pane button { font:inherit; font-size:13px; color:var(--color-text-primary); background:var(--color-background-secondary); border:1px solid var(--color-border-primary); border-radius:8px; padding:7px 10px; }
+.status-pane textarea { width:100%; min-height:84px; resize:vertical; background:var(--color-background-primary); }
+.status-pane button { cursor:pointer; }
+.status-pane button:disabled { opacity:.5; cursor:default; }
+.status-toggle, .status-checkbox-row { display:flex !important; align-items:center; gap:6px; font-size:13px !important; color:var(--color-text-primary) !important; }
+.status-target-input input { min-width:160px; }
+.status-note { font-size:12px; color:var(--color-text-secondary); line-height:1.5; margin:4px 0; }
+.status-alert { color:var(--color-text-danger,#e57373); font-size:13px; margin:4px 0; padding-left:18px; }
+p.status-alert { padding-left:0; }
+.status-meta-bar { display:flex; flex-wrap:wrap; gap:12px; font-size:12px; color:var(--color-text-secondary); padding:10px 12px; border:1px solid var(--color-border-primary); border-radius:10px; background:var(--color-background-secondary); }
+.status-meta-bar code, .status-pane code { font-family:var(--font-mono,monospace); font-size:12px; overflow-wrap:anywhere; }
+.status-summary-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(190px, 1fr)); gap:10px; }
+.status-summary-card { border:1px solid var(--color-border-primary); border-radius:10px; padding:10px 12px; display:grid; gap:4px; background:var(--color-background-primary); }
+.status-card-label { font-size:11px; text-transform:uppercase; letter-spacing:.06em; color:var(--color-text-secondary); }
+.status-summary-card strong { font-size:14px; }
+.status-summary-card small { font-size:12px; color:var(--color-text-secondary); line-height:1.4; }
+.status-caveats { border:1px solid var(--color-border-primary); border-left:3px solid var(--color-ring-primary); border-radius:8px; padding:10px 12px; font-size:13px; }
+.status-caveats h3 { font-size:13px; margin:0 0 6px; }
+.status-caveats ul { margin:0; padding-left:18px; display:grid; gap:4px; }
+.status-section-heading h2 { font-size:16px; margin:0 0 4px; }
+.status-section-heading small { font-size:12px; color:var(--color-text-secondary); display:block; }
+.status-cards { list-style:none; padding:0; margin:10px 0 0; display:grid; gap:12px; }
+.status-change-card { border:1px solid var(--color-border-primary); border-radius:12px; padding:12px; display:grid; gap:10px; }
+.status-change-card.is-selected { border-color:var(--color-ring-primary); background:var(--color-background-tertiary); }
+.status-change-header, .status-detail-header { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; }
+.status-select-btn { font-weight:600 !important; background:transparent !important; border-color:transparent !important; padding:4px 0 !important; text-align:left; overflow-wrap:anywhere; }
+.status-change-actions, .status-detail-actions { display:flex; flex-wrap:wrap; gap:6px; }
+.status-dimensions { display:grid; grid-template-columns:repeat(auto-fit, minmax(210px, 1fr)); gap:8px; }
+.status-dimension { border:1px solid var(--color-border-primary); border-radius:8px; padding:8px 10px; background:var(--color-background-primary); display:grid; gap:4px; align-content:start; }
+.status-dim-title { font-size:11px; font-weight:600; text-transform:uppercase; letter-spacing:.04em; color:var(--color-text-secondary); }
+.status-dimension p { margin:0; font-size:13px; line-height:1.45; overflow-wrap:anywhere; }
+.status-dimension small { font-size:12px; color:var(--color-text-secondary); overflow-wrap:anywhere; }
+.status-detail { border:1px solid var(--color-border-primary); border-radius:12px; padding:14px; display:grid; gap:14px; }
+.status-detail h2 { font-size:17px; margin:4px 0; overflow-wrap:anywhere; }
+.status-detail h3 { font-size:15px; margin:0 0 8px; }
+.status-detail h4 { font-size:13px; margin:10px 0 6px; }
+.status-detail-block { border-top:1px solid var(--color-border-primary); padding-top:12px; display:grid; gap:8px; }
+.status-subblock { border-top:1px dashed var(--color-border-primary); padding-top:10px; }
+.status-worktree-list, .status-other-commits ul { list-style:none; padding:0; margin:0; display:grid; gap:8px; }
+.status-worktree-item, .status-assessment-card { border:1px solid var(--color-border-primary); border-radius:8px; padding:10px; display:grid; gap:4px; font-size:13px; background:var(--color-background-primary); }
+.status-worktree-item p, .status-assessment-card p { margin:2px 0; line-height:1.45; overflow-wrap:anywhere; }
+.status-worktree-head { display:flex; flex-wrap:wrap; gap:8px; align-items:center; font-size:12px; }
+.status-path { font-size:11px; color:var(--color-text-secondary); overflow-wrap:anywhere; }
+.status-chip { display:inline-block; margin:2px 6px 2px 0; padding:2px 6px; border-radius:6px; background:var(--color-background-secondary); border:1px solid var(--color-border-primary); }
+.status-dirty-box { margin-top:4px; padding:8px; border-radius:6px; background:var(--color-background-secondary); font-size:12px; }
+.status-dirty-box ul, .status-notes-list { margin:4px 0 0; padding-left:18px; }
+.status-caveat-text { font-size:12px; color:var(--color-text-secondary); font-style:italic; }
+.record-verification-form { border-top:1px solid var(--color-border-primary); padding-top:12px; }
+.record-verification-form summary { cursor:pointer; font-weight:600; font-size:14px; }
+.record-verification-form form { display:grid; gap:10px; margin-top:10px; }
+.status-notice-box { font-size:12px; line-height:1.5; padding:8px 10px; border-radius:8px; background:var(--color-background-secondary); border:1px solid var(--color-border-primary); margin:8px 0; }
+.status-form-row { display:grid; grid-template-columns:repeat(auto-fit, minmax(160px, 1fr)); gap:8px; }
+.status-evidence-picker { border:1px solid var(--color-border-primary); border-radius:8px; padding:8px 10px; display:grid; gap:6px; margin:0; }
+.status-evidence-picker legend { font-size:12px; color:var(--color-text-secondary); padding:0 4px; }
+.status-receipt { border:1px solid var(--color-border-primary); border-radius:8px; padding:8px 10px; background:var(--color-background-secondary); font-size:13px; }
+.status-receipt p { margin:0; }
