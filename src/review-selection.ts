@@ -1,7 +1,12 @@
-// Only accept exact, unique UTF-16 source ranges. Never guess an anchor from rendered text.
-export function locateReviewSelection(source: string, quote: string): { start: number; end: number } | null {
-  if (!quote.trim()) return null;
-  const start = source.indexOf(quote);
-  if (start < 0 || source.indexOf(quote, start + 1) !== -1) return null;
-  return { start, end: start + quote.length };
+export type ReviewRange = { start: number; end: number };
+
+export function sourceSelection(source: string, selection: ReviewRange): ReviewRange {
+  // The textarea collapses each CRLF into one UTF-16 unit.
+  let { start, end } = selection;
+  for (const { index } of source.matchAll(/\r\n/g)) {
+    if (index >= end) break;
+    if (index < start) start++;
+    end++;
+  }
+  return { start, end };
 }

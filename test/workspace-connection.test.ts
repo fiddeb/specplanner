@@ -7,6 +7,21 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { WorkspaceConnections } from "../src/workspace-connection.js";
 import { createServer } from "../src/server.js";
+import { repositoryInfoSchema, selectWorkspace } from "../src/workspace-selection.js";
+
+test("a late manual lookup requires confirmation after switching to the personal board", () => {
+  const personal = selectWorkspace({}, { type: "personal" });
+  const pending = selectWorkspace(personal, { type: "manual", path: "/manual" });
+  assert.equal(pending.path, null);
+  assert.deepEqual(selectWorkspace(pending, { type: "cancel" }), { path: null });
+  assert.deepEqual(selectWorkspace(pending, { type: "confirm" }), { path: "/manual" });
+});
+
+test("a late manual lookup preserves the repository resolved by the automatic handshake", () => {
+  const connected = selectWorkspace({}, { type: "automatic", path: "/automatic" });
+  assert.deepEqual(selectWorkspace(connected, { type: "manual", path: "/manual" }), { path: "/automatic" });
+  assert.equal(repositoryInfoSchema.safeParse({ configured: false }).success, false);
+});
 
 test("panel connections isolate concurrent projects, survive a new server instance, and reject rebinding", async () => {
   const dir = await mkdtemp(join(tmpdir(), "specplanner-connect-"));

@@ -1,25 +1,25 @@
 import { bindWorkspace } from "./panel-client.js";
 import { version } from "./version.js";
-import { useEffect, useState, useMemo, useRef } from "react";
+import { useEffect, useState, useMemo, useRef, useReducer } from "react";
 import { createRoot } from "react-dom/client";
 import { App, applyDocumentTheme, applyHostStyleVariables, applyHostFonts } from "@modelcontextprotocol/ext-apps";
 import { PlannerShell } from "./planner-shell.js";
 import { OrcaPlanner } from "./orca-panel.js";
 import type { OrcaFrame } from "./orca-contract.js";
 import { workspaceConnectionSchema } from "./workspace-connection-model.js";
+import { repositoryInfoSchema, selectWorkspace } from "./workspace-selection.js";
 import "./panel.css";
 
 document.documentElement.dataset.embedded = String(window.parent !== window);
 
 function Planner() {
-  const [workspacePath, setWorkspacePath] = useState<string | null | undefined>();
+  const [{ path: workspacePath, pendingPath }, dispatchWorkspace] = useReducer(selectWorkspace, {});
   const [connection, setConnection] = useState<App | null>(null);
-  const initialized = useRef(false);
   const [connectionRequestId, setConnectionRequestId] = useState<string>();
   const [connectingProject, setConnectingProject] = useState(false);
   const sentRequests = useRef(new Set<string>());
   useEffect(() => {
-    if (!connection || !connectionRequestId || initialized.current) return;
+    if (!connection || !connectionRequestId || workspacePath !== undefined) return;
     let stopped = false;
     let timer: ReturnType<typeof setTimeout>;
     const started = Date.now();
@@ -27,11 +27,11 @@ function Planner() {
     async function check() {
       try {
         const result = await connection!.callServerTool({ name: "workspace_connection", arguments: { requestId: connectionRequestId } });
-        if (stopped || initialized.current) return;
+        if (stopped) return;
         if (result.isError) throw new Error(result.content?.filter(item => item.type === "text").map(item => item.text).join(" ") || "Unable to connect this project.");
         const info = workspaceConnectionSchema.parse(result.structuredContent);
         if (info.connected) {
-          initialized.current = true; setWorkspacePath(info.workspacePath); setConnectingProject(false); return;
+          dispatchWorkspace({ type: "automatic", path: info.workspacePath }); setConnectingProject(false); return;
         }
         if (Date.now() - started > 120_000) throw new Error("The agent has not connected this panel yet. Reopen SpecPlanner to retry, or choose a repository below.");
         timer = setTimeout(() => void check(), 2000);
@@ -52,7 +52,6 @@ function Planner() {
   }, [connection, connectionRequestId, workspacePath]);
   const [workspaceDraft, setWorkspaceDraft] = useState("");
   const [workspaceError, setWorkspaceError] = useState("");
-  const [pendingWorkspace, setPendingWorkspace] = useState<string>();
   const [selecting, setSelecting] = useState(false);
   const scoped = useMemo(() => connection && workspacePath !== undefined ? bindWorkspace(connection, workspacePath) : null, [connection, workspacePath]);
   async function chooseWorkspace() {
@@ -61,9 +60,9 @@ function Planner() {
     try {
       const result = await connection.callServerTool({ name: "workspace_info", arguments: { workspacePath: workspaceDraft.trim() } });
       if (result.isError) throw new Error(result.content?.filter(item => item.type === "text").map(item => item.text).join(" ") || "Unable to open workspace.");
-      const info = result.structuredContent as { path: string };
-      if (workspacePath === null) { setPendingWorkspace(info.path); return; }
-      initialized.current = true; setWorkspacePath(info.path);
+      const info = repositoryInfoSchema.safeParse(result.structuredContent);
+      if (!info.success) throw new Error("The host did not return a configured repository for this path.");
+      dispatchWorkspace({ type: "manual", path: info.data.path });
     } catch (error) { setWorkspaceError(error instanceof Error ? error.message : "Unable to open workspace."); }
     finally { setSelecting(false); }
   }
@@ -85,9 +84,9 @@ function Planner() {
     app.ontoolresult = result => {
       setStatus(`Connected to the agent · v${version}`);
       const info = result.structuredContent as { workspacePath?: unknown; connectionRequestId?: string } | undefined;
-      if (!initialized.current && info?.connectionRequestId) { setConnectionRequestId(info.connectionRequestId); return; }
-      if (!initialized.current && info && (typeof info.workspacePath === "string" || info.workspacePath === null)) {
-        initialized.current = true; setWorkspacePath(info.workspacePath as string | null);
+      if (info?.connectionRequestId) { setConnectionRequestId(info.connectionRequestId); return; }
+      if (info && (typeof info.workspacePath === "string" || info.workspacePath === null)) {
+        dispatchWorkspace({ type: "automatic", path: info.workspacePath });
       }
     };
     app.connect().then(() => { syncTheme(app.getHostContext()); setConnection(app); setStatus(`Connected to the host · v${version}`);  }).catch(() => setStatus("No MCP host connected"));
@@ -96,10 +95,10 @@ function Planner() {
   return <PlannerShell app={scoped} workspacePath={workspacePath} theme={theme} status={status} preview={window.parent === window}>
     {connection && <div className="workspace-context">
       {workspacePath ? <p className="workspace-path">Workspace: {workspacePath}</p> : <>
-        <p role="status">{connectingProject ? "Connecting to this chat’s project through Codex…" : "Choose a repository if this chat has no project, or if the automatic connection could not complete."}</p>
+        <p role="status">{workspacePath === undefined && connectingProject ? "Connecting to this chat’s project through Codex…" : "Choose a repository if this chat has no project, or if the automatic connection could not complete."}</p>
         <form onSubmit={event => { event.preventDefault(); void chooseWorkspace(); }}><label>Repository path<input value={workspaceDraft} onChange={event => setWorkspaceDraft(event.target.value)} placeholder="/absolute/path/to/repository" required disabled={selecting} /></label><button disabled={selecting}>{selecting ? "Opening…" : "Use workspace"}</button></form>
-        {workspacePath === undefined && <button onClick={() => { initialized.current = true; setWorkspacePath(null); }}>Use personal board</button>}
-        {pendingWorkspace && <div role="group" aria-label="Confirm workspace switch"><p>Open {pendingWorkspace}? Unsaved personal board drafts will be discarded. Saved drawings remain in your personal board.</p><button onClick={() => { initialized.current = true; setWorkspacePath(pendingWorkspace); setPendingWorkspace(undefined); }}>Open this workspace</button><button onClick={() => setPendingWorkspace(undefined)}>Cancel</button></div>}
+        {workspacePath === undefined && <button onClick={() => dispatchWorkspace({ type: "personal" })}>Use personal board</button>}
+        {pendingPath && <div role="group" aria-label="Confirm workspace switch"><p>Open {pendingPath}? Unsaved personal board drafts will be discarded. Saved drawings remain in your personal board.</p><button onClick={() => dispatchWorkspace({ type: "confirm" })}>Open this workspace</button><button onClick={() => dispatchWorkspace({ type: "cancel" })}>Cancel</button></div>}
         {workspaceError && <p role="alert">{workspaceError}</p>}
       </>}
     </div>}

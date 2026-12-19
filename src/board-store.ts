@@ -1,7 +1,7 @@
 import { link, mkdir, readFile, readdir, unlink, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { boardSchema, emptyBoard, sceneSchema, proposalSchema, proposalSummary, type Board, type Scene } from "./board-model.js";
+import { boardSchema, emptyBoard, sceneSchema, storedProposalSchema, proposalSchema, proposalSummary, type Board, type Scene } from "./board-model.js";
 import { page, type PageInput } from "./context.js";
 
 export class RevisionConflict extends Error {
@@ -34,14 +34,17 @@ export class BoardStore {
     catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") files = []; else throw error; }
     const selection = page(files.filter(file => /^[a-f0-9-]{36}\.json$/.test(file)).sort(), input, `board-proposals:${this.directory}`);
     const items = [];
-    for (const name of selection.items) items.push(proposalSummary(await this.proposal(name.slice(0, -5))));
+    for (const name of selection.items) items.push(proposalSummary(await this.storedProposal(name.slice(0, -5))));
     return { ...selection, items };
   }
-  async proposal(id: string) {
+  private async storedProposal(id: string) {
     if (!/^[a-f0-9-]{36}$/.test(id)) throw new Error("Invalid proposal ID.");
-    const proposal = proposalSchema.parse(JSON.parse(await readFile(join(this.directory, "proposals", `${id}.json`), "utf8")));
+    const proposal = storedProposalSchema.parse(JSON.parse(await readFile(join(this.directory, "proposals", `${id}.json`), "utf8")));
     if (proposal.id !== id) throw new Error("Proposal ID mismatch.");
     return proposal;
+  }
+  async proposal(id: string) {
+    return proposalSchema.parse(await this.storedProposal(id));
   }
   async applyProposal(id: string) {
     const proposal = await this.proposal(id);

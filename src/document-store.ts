@@ -7,6 +7,7 @@ import { ReviewHistory } from "./review-history.js";
 
 export const revisionOf = (content: string) => createHash("sha256").update(content).digest("hex");
 export type ReviewComment = { id: string; revision: string; start: number; end: number; quote: string; text: string; createdAt: string };
+type SavedDocument = { path: string; content: string; revision: string; identity: string; comments: ReviewComment[]; warning?: string };
 export class DocumentStore {
   constructor(readonly workspace: OpenSpecWorkspace, readonly data: string) {}
   async paths(id: string, path: string, archiveName?: string) {
@@ -38,35 +39,51 @@ export class DocumentStore {
     const { file, history, identity } = await this.paths(id, path, archiveName);
     const content = await readFile(file, "utf8");
     const revision = await this.snapshot(history, content);
+    return { path, content, revision, identity, comments: await this.readComments(history) };
+  }
+  private async readComments(history: string) {
     let comments: ReviewComment[] = [];
     try {
       const names = await readdir(join(history, "comments"));
       comments = await Promise.all(names.filter(name => name.endsWith(".json")).map(async name => JSON.parse(await readFile(join(history, "comments", name), "utf8")) as ReviewComment));
     } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
     comments.sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
-    return { path, content, revision, identity, comments };
+    return comments;
   }
   async save(id: string, path: string, expectedRevision: string, content: string, expectedIdentity: string) {
-    if (Buffer.byteLength(content) > 1_000_000) throw new Error("Document exceeds the 1 MB limit.");
+    const bytes = Buffer.from(content);
+    if (bytes.length > 1_000_000) throw new Error("Document exceeds the 1 MB limit.");
+    const savedContent = bytes.toString("utf8");
     const release = await acquireWorkspaceWrite(this.workspace);
     let temporary: string | undefined;
+    let committed: SavedDocument | undefined;
     try {
       const { file, history, identity } = await this.paths(id, path);
       if (identity !== expectedIdentity) throw new Error("Change identity changed since the document was opened. Reload before saving.");
-      temporary = join(dirname(file), `.specplanner-${randomUUID()}.tmp`);
       const current = await readFile(file, "utf8");
       if (revisionOf(current) !== expectedRevision) throw new Error("Document changed since it was opened. Your draft is retained; reload to review the latest version.");
       await this.snapshot(history, current);
-      await this.snapshot(history, content);
-      await writeFile(temporary, content, { flag: "wx", mode: (await lstat(file)).mode & 0o777 });
+      const revision = await this.snapshot(history, savedContent);
+      const comments = await this.readComments(history);
+      temporary = join(dirname(file), `.specplanner-${randomUUID()}.tmp`);
+      await writeFile(temporary, bytes, { flag: "wx", mode: (await lstat(file)).mode & 0o777 });
       // Catch external editor changes during preparation. External writers do not share our lock.
       if (revisionOf(await readFile(file, "utf8")) !== expectedRevision) throw new Error("Document changed during saving. Your draft is retained.");
       await rename(temporary, file);
+      temporary = undefined;
+      committed = { path, content: savedContent, revision, identity, comments };
+      return committed;
     } finally {
-      if (temporary) await rm(temporary, { force: true });
-      await release();
+      try {
+        if (temporary) await rm(temporary, { force: true });
+      } finally {
+        try { await release(); }
+        catch (error) {
+          if (!committed) throw error;
+          committed.warning = "The document was saved, but the workspace write lock could not be released.";
+        }
+      }
     }
-    return this.read(id, path);
   }
   async comment(id: string, path: string, revision: string, start: number, end: number, text: string, expectedIdentity: string) {
     if (!/^[a-f0-9]{64}$/.test(revision)) throw new Error("Invalid document revision.");
