@@ -1,6 +1,14 @@
 import { z } from "zod";
 
 export const changeInput = z.string().describe("OpenSpec change directory name, such as add-retries: 1–100 lowercase letters/digits separated by single hyphens; archive is reserved. Use list_changes for existing IDs.");
+export const targetRefInput = z.string().min(1).max(256).describe("Single Git ref or commit SHA to resolve and pin as target (e.g., main, refs/heads/main, origin/main, HEAD, or a commit SHA), including refs without a checked-out worktree. Rejects options, ranges, whitespace, and revision expressions.");
+export const explicitWorkspacePathInput = z.string().min(1).describe("Trusted absolute repository path from this chat. Required for every call; personal storage and environment defaults are not accepted.");
+export const taskIdInput = z.string().min(1).max(64).describe("Optional task identifier within the change (for example '3.2' or 'T-12'); omit or pass null for change-level verification.");
+export const verificationCheckInput = z.object({
+  name: z.string().min(1).max(200).describe("Name of the check or test executed by the caller."),
+  status: z.enum(["passed", "failed", "skipped", "inconclusive"]).describe("Observed outcome reported by the caller for this check."),
+  detail: z.string().max(1000).optional().describe("Optional concise detail or limitation reported by the caller."),
+});
 export const changePathInput = z.string().describe("Markdown path relative to the selected change, such as proposal.md or specs/retries/spec.md. Obtain it from read_change; do not include openspec/changes/<id>/.");
 export const identityInput = z.string().regex(/^[a-f0-9]{64}$/).describe("Change identity returned by read_document. Rejects a replaced change even when its name and content match; reload after an identity conflict.");
 export const proposalIdInput = z.string().uuid().describe("Stored drawing proposal ID returned by propose_board or list_board_proposals, in the same workspace.");

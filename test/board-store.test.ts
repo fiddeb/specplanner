@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BoardStore, RevisionConflict } from "../src/board-store.js";
@@ -33,6 +34,34 @@ test("invalid scenes do not create a revision", async () => {
   const store = new BoardStore(dir);
   await assert.rejects(store.save(0, { elements: [{ ...scene.elements[0], x: Infinity }] }));
   assert.equal((await store.read()).revision, 0);
+ } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test("malformed proposal fields are rejected and an invalid legacy proposal cannot be applied", async () => {
+ const dir = await mkdtemp(join(tmpdir(), "specplanner-invalid-proposal-"));
+ try {
+  const store = new BoardStore(dir);
+  const geometry = { id: "element", x: 10, y: 20, width: 100, height: 80 };
+  const invalidText = { ...geometry, type: "text" as const, text: 42 };
+  const invalidArrow = { ...geometry, type: "arrow" as const, points: [[0, 0], ["end", 80]] };
+  await assert.rejects(store.propose(0, "Invalid text", { elements: [invalidText] }), /text/);
+  await assert.rejects(store.propose(0, "Invalid arrow", { elements: [invalidArrow] }), /points/);
+  assert.deepEqual((await store.proposals()).items, []);
+
+  const id = randomUUID();
+  await mkdir(join(dir, "proposals"), { recursive: true });
+  await writeFile(join(dir, "proposals", `${id}.json`), JSON.stringify({ id, baseRevision: 0, summary: "Legacy proposal", scene: { elements: [invalidText] } }));
+  assert.equal((await store.proposals()).items[0].id, id);
+  await assert.rejects(store.proposal(id), /text/);
+  await assert.rejects(store.applyProposal(id), /text/);
+  assert.equal((await store.read()).revision, 0);
+
+  const validScene = { elements: [
+    { ...geometry, id: "label", type: "text" as const, text: "Review" },
+    { ...geometry, id: "arrow", type: "arrow" as const, points: [[0, 0], [100, 80]] },
+  ] };
+  const proposal = await store.propose(0, "Draw review", validScene);
+  assert.deepEqual((await store.applyProposal(proposal.id)).scene, validScene);
  } finally { await rm(dir, { recursive: true, force: true }); }
 });
 

@@ -3,7 +3,7 @@ import { z } from "zod";
 import { OpenSpecWorkspace } from "./openspec.js";
 import { downloadChunkSize, transferLimit, uploadChunkSize, type OrcaBinding, type OrcaHost, type OrcaRequestContext, type OrcaStorage } from "./orca-contract.js";
 
-const panelTools = new Set(["workspace_info", "read_board", "save_board", "list_board_proposals", "read_board_proposal", "apply_board_proposal", "list_changes", "list_project_documents", "read_project_document", "read_change", "read_document", "create_change", "validate_change", "save_document", "add_comment", "change_status", "archive_change"]);
+const panelTools = new Set(["workspace_info", "read_board", "save_board", "list_board_proposals", "read_board_proposal", "apply_board_proposal", "list_changes", "list_project_documents", "read_project_document", "read_change", "read_document", "create_change", "validate_change", "save_document", "add_comment", "change_status", "archive_change", "integration_status", "verification_status", "record_verification", "project_status"]);
 const token = z.string().uuid();
 const callInput = z.object({ name: z.string(), arguments: z.record(z.string(), z.unknown()).optional() }).strict();
 type Session = OrcaBinding & { workspaceId: string | null };

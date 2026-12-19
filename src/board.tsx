@@ -1,10 +1,11 @@
 import { BoardCollaboration } from "./board-collaboration.js";
 import { useEffect, useRef, useState } from "react";
-import { Excalidraw, MainMenu, restoreElements, FONT_FAMILY, convertToExcalidrawElements, CaptureUpdateAction } from "@excalidraw/excalidraw";
+import { Excalidraw, MainMenu, FONT_FAMILY, convertToExcalidrawElements, CaptureUpdateAction } from "@excalidraw/excalidraw";
 import type { ExcalidrawImperativeAPI, ExcalidrawInitialDataState } from "@excalidraw/excalidraw/types";
 import type { ExcalidrawElement } from "@excalidraw/excalidraw/element/types";
 import type { PanelClient } from "./panel-client.js";
 import { boardSchema, emptyBoard, sceneSchema, type Board as BoardData } from "./board-model.js";
+import { restoreBoardElements } from "./board-restoration.js";
 import "@excalidraw/excalidraw/index.css";
 
 function signature(elements: readonly { id: string; [key: string]: unknown }[]) {
@@ -32,14 +33,15 @@ export function Board({ app, theme }: { app: PanelClient | null; theme: "light" 
     if (result.isError) throw new Error("Unable to read the board.");
     return boardSchema.parse(result.structuredContent);
   }
+  function showBoard(next: BoardData) {
+    const elements = restoreBoardElements(next.scene);
+    saved.current = signature(elements);
+    setBoard({ ...next, scene: { elements } }); setGeneration(value => value + 1); setDirty(false);
+  }
   async function load() {
     setBusy(true); setError("");
     try {
-      const next = await read();
-      saved.current = signature(next.scene.elements);
-      const restored = restoreElements(next.scene.elements as ExcalidrawInitialDataState["elements"], null);
-      saved.current = signature(restored);
-      setBoard({ ...next, scene: { elements: restored } }); setGeneration(value => value + 1); setDirty(false);
+      showBoard(await read());
     } catch (e) { setError(e instanceof Error ? e.message : "Unable to load the board."); }
     finally { setBusy(false); }
   }
@@ -100,6 +102,6 @@ export function Board({ app, theme }: { app: PanelClient | null; theme: "light" 
       UIOptions={{ tools: { image: false }, canvasActions: { loadScene: false, saveToActiveFile: false, export: false } }}
       validateEmbeddable={() => false}
     ><MainMenu><MainMenu.DefaultItems.ClearCanvas /></MainMenu></Excalidraw></div>}
-    {app && board && <div hidden={!showReview} className="board-review"><button className="back-to-board" onClick={() => setShowReview(false)}>Back to drawing</button><BoardCollaboration app={app} revision={board.revision} dirty={dirty} busy={busy} setBusy={setBusy} reload={load} theme={theme} /></div>}
+    {app && board && <div hidden={!showReview} className="board-review"><button className="back-to-board" onClick={() => setShowReview(false)}>Back to drawing</button><BoardCollaboration app={app} revision={board.revision} dirty={dirty} busy={busy} setBusy={setBusy} showBoard={showBoard} theme={theme} /></div>}
   </div>;
 }
