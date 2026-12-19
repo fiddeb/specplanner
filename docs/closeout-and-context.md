@@ -56,6 +56,10 @@ MCP discovery describes each input parameter's meaning, origin and continuation 
 | `list_project_documents` | 20 project guidance entries | `specification`, `archive` or `all` category; cursor/limit |
 | `read_change` | `documents` manifest page and review count; no bodies | Follow its page, then fetch relevant files |
 | `change_status` | Separate planning/tasks/verification state and review counts | `knownRevision`; evidence/delta section pages; archive preview for remaining task text |
+| `integration_status` | Discrepancies-first cross-worktree active-change comparison against pinned `targetRef` | `change_id`, `includeMatched`, `maxChanges`/`maxWorktrees`/`maxTaskDiffs`, `knownRevision` |
+| `record_verification` | Persist caller verification assessment bound to pinned `target.commit`, `change_id`, optional `task_id`, and OpenSpec digest in private storage | `outcome`, `scope`, `scopeNote`, `summary`, validated `evidencePaths`, optional `checks`/`notes` |
+| `verification_status` | Read-only target-commit verification evaluation for pinned `targetRef`, `change_id`, and optional `task_id` | Separates exact target assessments, `otherCommitAssessments` with Git ancestry/caveats, unassessed `candidateEvidence`, `maxOtherAssessments`, `knownRevision` |
+| `project_status` | Discrepancies-first cross-change rollup separating target checklists, Git integration, content equivalence, and target verification | `includeMatched`, `maxChanges`/`maxWorktrees`/`maxTaskDiffs`, `knownRevision` |
 | `read_change_file` | Exact text slice, default 12,000 UTF-16 units | `nextOffset`, `expectedRevision`, `knownRevision` |
 | `read_document` | Exact Markdown slice and original comments page | Independent text/comment continuation and revisions |
 | `read_project_document` | Exact library text slice | Text and available archived-review continuation |
@@ -75,6 +79,349 @@ The panel reuses `knownCommentsRevision` on later text slices; only explicit com
 Board `cacheRevision` includes workspace identity and board bytes, independently of the numeric saved revision. Instruction revisions include the workspace, selected artifact or operation, and policy. Matching `knownContextRevision` or `knownWritingPolicyRevision` omits only that unchanged content; official templates, rules and operation guidance remain present. Reuse any known revision only while its complete earlier content remains available to the caller; after context loss, fetch it again.
 
 Structured content is the data contract; full payloads are no longer serialized a second time in text blocks. Clients must expose MCP `structuredContent` to agents/panels. SDK and packaged stdio tests cover this contract; text-only legacy consumers require adaptation. The panel explicitly assembles only requested document/review pages instead of sending its entire library to the model.
+
+## Worktree integration status
+
+`integration_status` is a read-only MCP tool for comparing active OpenSpec changes across a repository's registered Git worktrees against a pinned target ref or commit SHA. It requires an explicit absolute `workspacePath` (personal storage and environment defaults are rejected) and a validated single `targetRef` (branch, ref, or commit SHA, including a target without its own checked-out worktree). It never fetches, checks out, writes repository files, executes repository hooks (`core.hooksPath=/dev/null`), fsmonitor, or submodule status scans (`--ignore-submodules=all`), or reads private board/review session data; repository-local Git clean/smudge filters remain part of the local Git trust boundary. When private target-commit verification assessments exist for the repository, it reflects an exact full-scope `"verified"` assessment for `target.commit` while keeping `targetStatus: "unverified"` in all other cases.
+
+### Practical usage
+
+1. **Orient across worktrees**: Call `integration_status` with `{ workspacePath, targetRef: "main" }` (or a pinned commit SHA). By default, clean matched changes and worktrees are omitted and counted in `omissions` so discrepancies appear first.
+2. **Focus on one change**: Supply `change_id` (for example `"add-selective-ingestion"`) to inspect one change even when matched, without unrelated changes from other branches appearing in `changes`.
+3. **Interpret the four dimensions separately**:
+   - **Git ancestry** (`gitAncestry`, `sourceCommit`, `targetCommit`, `mergeBase`): Uses `git merge-base --all` so untouched older copies classify as `behind_target` rather than unintegrated work. Diverged commits with identical OpenSpec bytes report `content_equivalent_diverged` rather than claiming a cherry-pick or squash merge integrated the commit or code.
+   - **Content equivalence** (`contentEquivalence`, `contentDigest`): SHA-256 of OpenSpec change files, distinct from Git commit SHAs and repository identity.
+   - **Planning and task checklists** (`committed.planning`, `committed.tasks`, `differingTaskIds`, `differingTasks`): Reuses `change_status` semantics and reports unnumbered or duplicate task IDs explicitly. Local uncommitted edits under `openspec/changes/<change_id>/` appear strictly inside `localUncommitted` without exposing non-OpenSpec dirty file paths.
+   - **Verification** (`verification.targetStatus`): Reports `"verified"` only when an exact full-scope change-level caller assessment matches `(repositoryId, target.commit, change_id, contentDigest)` with `outcome: "verified"`; otherwise remains `"unverified"`. Checked tasks, partial/failed assessments, and candidate evidence files from worker branches or other builds never establish target acceptance.
+4. **Join externally**: Host agents can join `project` (`owner/repo` when unambiguously parsed from `origin`, else `null`), `change_id`, `task_id`, and pinned commit SHAs with external citations (such as Context Store) and follow up with `change_status` or `read_document` on a selected worktree. Reuse `revision` as `knownRevision` only while the prior response remains in context.
+
+### Compact response example
+
+Example call: `integration_status({ workspacePath: "/path/to/acme-demo", targetRef: "main", change_id: "add-selective-ingestion" })` where `main` has 7/8 tasks checked (task `"3.2"` open) and a worker worktree has 8/8 tasks checked plus a branch-local `verification.md`:
+
+```json
+{
+  "project": "acme/demo",
+  "repository": {
+    "workspacePath": "/path/to/acme-demo",
+    "commonDir": "/path/to/acme-demo/.git",
+    "id": "<sha256-of-commonDir>"
+  },
+  "target": {
+    "ref": "main",
+    "fullRef": "refs/heads/main",
+    "commit": "17ed2982cf1adff9261757ff4317e4debfecf6de",
+    "checkedOutInWorktrees": ["/path/to/acme-demo"]
+  },
+  "summary": {
+    "worktreesTotal": 2,
+    "worktreesAccessible": 2,
+    "worktreesInaccessible": 0,
+    "worktreesDirty": 0,
+    "worktreesDetached": 0,
+    "activeChangesTotal": 1,
+    "changesWithDiscrepancies": 1,
+    "changesMatched": 0,
+    "behindTargetWorktreeEntries": 0
+  },
+  "worktrees": [
+    {
+      "worktreePath": "/path/to/acme-demo",
+      "branch": "refs/heads/main",
+      "headCommit": "17ed2982cf1adff9261757ff4317e4debfecf6de",
+      "detached": false,
+      "bare": false,
+      "locked": false,
+      "prunable": false,
+      "unborn": false,
+      "accessible": true,
+      "worktreeDirty": false,
+      "gitAncestry": "same_commit",
+      "mergeBase": "17ed2982cf1adff9261757ff4317e4debfecf6de",
+      "mergeBaseAmbiguous": false
+    },
+    {
+      "worktreePath": "/path/to/acme-demo-worker",
+      "branch": "refs/heads/feat/selective-ingestion",
+      "headCommit": "52551edc86578b6f8ae0ccf453cf1c48eb3df5d0",
+      "detached": false,
+      "bare": false,
+      "locked": false,
+      "prunable": false,
+      "unborn": false,
+      "accessible": true,
+      "worktreeDirty": false,
+      "gitAncestry": "ahead_of_target",
+      "mergeBase": "17ed2982cf1adff9261757ff4317e4debfecf6de",
+      "mergeBaseAmbiguous": false
+    }
+  ],
+  "changes": [
+    {
+      "change_id": "add-selective-ingestion",
+      "hasDiscrepancy": true,
+      "discrepancyKinds": ["ahead_of_target", "task_mismatch"],
+      "target": {
+        "present": true,
+        "commit": "17ed2982cf1adff9261757ff4317e4debfecf6de",
+        "contentDigest": "<sha256-of-target-change-files>",
+        "planning": { "status": "complete", "missingArtifacts": [] },
+        "tasks": { "status": "incomplete", "checked": 7, "total": 8, "remaining": 1, "unreadable": 0 },
+        "evidenceCandidateCount": 0,
+        "deltaSpecCount": 1,
+        "archiveCandidates": []
+      },
+      "verification": {
+        "targetStatus": "unverified",
+        "basis": "Checked tasks, planning artifacts, Git ancestry, content equivalence, and evidence files from this or other branches/builds do not establish verified acceptance on target.commit. Explicit target-commit verification assessment is required.",
+        "sourceEvidenceNote": "Candidate evidence files on non-target commits are historical/branch-local and remain unverified for target.commit."
+      },
+      "worktrees": [
+        {
+          "worktreePath": "/path/to/acme-demo-worker",
+          "branch": "refs/heads/feat/selective-ingestion",
+          "detached": false,
+          "sourceCommit": "52551edc86578b6f8ae0ccf453cf1c48eb3df5d0",
+          "targetCommit": "17ed2982cf1adff9261757ff4317e4debfecf6de",
+          "mergeBase": "17ed2982cf1adff9261757ff4317e4debfecf6de",
+          "mergeBaseAmbiguous": false,
+          "gitAncestry": "ahead_of_target",
+          "contentEquivalence": "different",
+          "syncState": "ahead_of_target",
+          "hasDiscrepancy": true,
+          "committed": {
+            "present": true,
+            "contentDigest": "<sha256-of-worker-change-files>",
+            "planning": { "status": "complete", "missingArtifacts": [] },
+            "tasks": { "status": "complete", "checked": 8, "total": 8, "remaining": 0, "unreadable": 0 },
+            "evidenceCandidateCount": 1,
+            "deltaSpecCount": 1,
+            "differingTaskIds": ["3.2"],
+            "differingTasks": [{ "task_id": "3.2", "sourceDone": true, "targetDone": false }],
+            "omittedDifferingTasks": 0,
+            "unidentifiedTaskDiffCount": 0
+          },
+          "localUncommitted": {
+            "worktreeDirty": false,
+            "changeDirty": false,
+            "dirtyOutsideChange": false,
+            "changedFiles": [],
+            "omittedChangedFiles": 0,
+            "workingTreeContentDigest": null,
+            "matchesTargetContent": null,
+            "tasks": null,
+            "differingTaskIdsVsHead": [],
+            "differingTaskIdsVsTarget": [],
+            "omittedDifferingTasksVsTarget": 0
+          },
+          "notes": [
+            "Evidence candidate file(s) exist on this worktree's commit, but evidence from another branch/build remains unverified for target.commit."
+          ]
+        }
+      ],
+      "omittedWorktrees": { "unchangedOrMatched": 1, "truncated": 0 }
+    }
+  ],
+  "omissions": {
+    "matchedChangesOmitted": 0,
+    "changesTruncated": 0,
+    "worktreeEntriesOmittedAsUnchanged": 1,
+    "worktreeEntriesTruncated": 0,
+    "differingTasksTruncated": 0,
+    "dirtyFilesTruncated": 0
+  },
+  "uncertainties": [],
+  "revision": "<sha256-conditional-read-revision>",
+  "unchanged": false
+}
+```
+
+## Target verification and project status
+
+`record_verification`, `verification_status`, and `project_status` require an explicit absolute `workspacePath` (rejecting omission, `null`, personal storage, and environment defaults) and a validated `targetRef` pinned to a full Git commit SHA (including targets without a checked-out worktree). Together with `integration_status`, all four tools publish `_meta.ui.visibility: ["model", "app"]` and are allowlisted in the native Orca bridge (`src/orca-bridge.ts`), which injects the bound `session.workspacePath` (so personal-board `null` sessions continue to be rejected cleanly and foreign workspaces remain blocked). Both the native Orca panel and MCP Apps hosts expose them through the shared **Status** tab (see [panel guide](panel-guide.md#status-integration-and-verification)). SpecPlanner records caller-supplied assessments in private local storage (`workspace-<canonical-commonDir-hash>/verifications/`, written atomically outside every Git repository) and never mutates repository files, executes repository code, independently proves checks, or triggers archive.
+
+### Practical usage
+
+1. **Record a commit-bound assessment (`record_verification`)**: After running checks through the host agent's own authorized tools and committing evidence under `openspec/changes/<change_id>/`, record the outcome (`verified`, `failed`, or `inconclusive`), scope (`full` or `partial` with optional `scopeNote` such as `"reduced_load"`), `summary`, and `evidencePaths`. Every evidence path must be a traversal-free relative path resolving to a regular non-symlink blob in `target.commit`'s Git tree; `outcome: "verified"` requires at least one validated evidence path.
+2. **Evaluate target acceptance (`verification_status`)**: Query a pinned `targetRef`, `change_id`, and optional `task_id`. `targetStatus` is `"verified"` (`targetVerified: true`, `fullAcceptanceMet: true`) only when the latest exact assessment matching `(repositoryId, targetCommit, change_id, task_id scope, changeContentDigest)` has `outcome: "verified"` and `scope: "full"`. Partial assessments on `target.commit` report `targetStatus: "partial"` (`fullAcceptanceMet: false`). Assessments recorded on other commits (worker branches, merged ancestors after `target` advances, or diverged commits) never verify `target.commit` and are listed under `otherCommitAssessments` with commit SHA, Git ancestry, content-digest match indicator, and an explicit caveat. Candidate evidence files in `target.commit` appear separately as unassessed discovery hints.
+3. **Roll up across active changes (`project_status`)**: Inspect all active changes against pinned `target.commit` in one discrepancies-first call. Each per-change entry keeps four dimensions separate—`target` (planning/tasks), `integration` (cross-worktree Git discrepancies and bounded `differingTaskIds`), `contentEquivalence` (content digest distribution), and `verification` (`targetStatus`, `latestTargetAssessment`, `otherCommitAssessmentCount`, `hasCandidateEvidence`)—without collapsing them into a single `"done"` flag. By default (`includeMatched: false`), only changes that are cleanly matched across worktrees, complete in target planning and tasks, and `"verified"` on `target.commit` are omitted and counted in `omissions.matchedChangesOmitted`. Reuse `revision` as `knownRevision` only while the prior payload remains in context.
+
+### Compact response examples
+
+Example `verification_status({ workspacePath: "/path/to/acme-demo", targetRef: "main", change_id: "add-selective-ingestion", task_id: "3.2" })` after a worker branch recorded a `partial` (`reduced_load`) assessment on its worker commit while `main` still has task `"3.2"` open:
+
+```json
+{
+  "project": "acme/demo",
+  "repository": {
+    "workspacePath": "/path/to/acme-demo",
+    "commonDir": "/path/to/acme-demo/.git",
+    "id": "<sha256-of-commonDir>"
+  },
+  "target": {
+    "ref": "main",
+    "fullRef": "refs/heads/main",
+    "commit": "17ed2982cf1adff9261757ff4317e4debfecf6de"
+  },
+  "change_id": "add-selective-ingestion",
+  "task_id": "3.2",
+  "targetChange": {
+    "present": true,
+    "contentDigest": "<sha256-of-target-change-files>",
+    "planning": { "status": "complete", "missingArtifacts": [] },
+    "tasks": { "status": "incomplete", "checked": 7, "total": 8, "remaining": 1, "unreadable": 0 },
+    "taskFoundInTarget": true,
+    "taskCheckedInTarget": false
+  },
+  "verification": {
+    "targetStatus": "unverified",
+    "targetVerified": false,
+    "fullAcceptanceMet": false,
+    "basis": "Checked tasks, planning artifacts, Git ancestry, content equivalence, and evidence files from this or other branches/builds do not establish verified acceptance on target.commit. Explicit target-commit verification assessment is required.",
+    "authority": "SpecPlanner records caller-supplied verification assessments in private local storage; it never executes repository code or independently proves checks.",
+    "latestTargetAssessment": null,
+    "targetAssessmentsCount": 0,
+    "targetTaskAssessmentsCount": 0
+  },
+  "targetAssessments": [],
+  "otherCommitAssessments": [
+    {
+      "id": "<assessment-uuid>",
+      "targetCommit": "52551edc86578b6f8ae0ccf453cf1c48eb3df5d0",
+      "change_id": "add-selective-ingestion",
+      "task_id": "3.2",
+      "changeContentDigest": "<sha256-of-worker-change-files>",
+      "outcome": "verified",
+      "scope": "partial",
+      "scopeNote": "reduced_load",
+      "summary": "Backpressure check passed on worker branch under reduced load only.",
+      "evidencePaths": ["verification.md"],
+      "checks": [{ "name": "backpressure-reduced-load", "status": "passed", "detail": "10% load profile only" }],
+      "notes": null,
+      "assessedAt": "2026-12-19T08:45:00.000Z",
+      "gitAncestry": "ahead_of_target",
+      "mergeBase": "17ed2982cf1adff9261757ff4317e4debfecf6de",
+      "mergeBaseAmbiguous": false,
+      "contentDigestMatchesTarget": false,
+      "caveat": "Recorded partial-scope (reduced_load) assessment on commit 52551edc8657 (ahead_of_target), not target.commit (17ed2982cf1a). Non-target assessments never verify target.commit."
+    }
+  ],
+  "candidateEvidence": {
+    "files": [],
+    "omitted": 0,
+    "note": "Candidate evidence filenames in target.commit are unassessed discovery hints only; file presence does not establish verification or acceptance."
+  },
+  "omissions": {
+    "targetAssessmentsTruncated": 0,
+    "targetTaskAssessmentsTruncated": 0,
+    "otherCommitAssessmentsTruncated": 0,
+    "candidateEvidenceTruncated": 0
+  },
+  "uncertainties": [],
+  "revision": "<sha256-conditional-read-revision>",
+  "unchanged": false
+}
+```
+
+Example `project_status({ workspacePath: "/path/to/acme-demo", targetRef: "main" })` excerpt for `add-selective-ingestion`:
+
+```json
+{
+  "project": "acme/demo",
+  "target": {
+    "ref": "main",
+    "fullRef": "refs/heads/main",
+    "commit": "17ed2982cf1adff9261757ff4317e4debfecf6de",
+    "checkedOutInWorktrees": ["/path/to/acme-demo"]
+  },
+  "summary": {
+    "worktreesTotal": 3,
+    "worktreesAccessible": 3,
+    "worktreesInaccessible": 0,
+    "worktreesDirty": 0,
+    "worktreesDetached": 0,
+    "activeChangesTotal": 2,
+    "changesWithIntegrationDiscrepancies": 2,
+    "changesMatchedAcrossWorktrees": 0,
+    "changesByTargetTaskStatus": { "complete": 0, "incomplete": 1, "unknown": 0, "absent": 1 },
+    "changesByVerificationStatus": { "verified": 0, "partial": 0, "failed": 0, "inconclusive": 0, "unverified": 2 },
+    "changesFullyMatchedAndVerified": 0
+  },
+  "changes": [
+    {
+      "change_id": "add-selective-ingestion",
+      "target": {
+        "present": true,
+        "commit": "17ed2982cf1adff9261757ff4317e4debfecf6de",
+        "contentDigest": "<sha256-of-target-change-files>",
+        "planning": { "status": "complete", "missingArtifacts": [] },
+        "tasks": { "status": "incomplete", "checked": 7, "total": 8, "remaining": 1, "unreadable": 0 },
+        "deltaSpecCount": 1,
+        "archiveCandidates": []
+      },
+      "integration": {
+        "hasDiscrepancy": true,
+        "discrepancyKinds": ["ahead_of_target", "task_mismatch"],
+        "worktreesTotal": 3,
+        "unintegratedWorktrees": 1,
+        "divergedWorktrees": 0,
+        "dirtyWorktrees": 0,
+        "behindTargetWorktrees": 0,
+        "matchedWorktrees": 2,
+        "differingTaskIds": ["3.2"],
+        "omittedDifferingTaskIds": 0,
+        "unidentifiedTaskDiffCount": 0,
+        "worktrees": [
+          {
+            "worktreePath": "/path/to/acme-demo-worker",
+            "branch": "refs/heads/feat/selective-ingestion",
+            "detached": false,
+            "sourceCommit": "52551edc86578b6f8ae0ccf453cf1c48eb3df5d0",
+            "gitAncestry": "ahead_of_target",
+            "syncState": "ahead_of_target",
+            "changeDirty": false,
+            "committedTasks": { "status": "complete", "checked": 8, "total": 8, "remaining": 0, "unreadable": 0 },
+            "differingTaskIds": ["3.2"],
+            "omittedDifferingTasks": 0
+          }
+        ],
+        "omittedWorktrees": { "unchangedOrMatched": 2, "truncated": 0 }
+      },
+      "contentEquivalence": {
+        "targetContentDigest": "<sha256-of-target-change-files>",
+        "identicalWorktrees": 2,
+        "differentWorktrees": 1,
+        "sourceOnlyWorktrees": 0,
+        "targetOnlyWorktrees": 0,
+        "bothAbsentWorktrees": 0,
+        "unknownWorktrees": 0,
+        "contentEquivalentDivergedWorktrees": 0
+      },
+      "verification": {
+        "targetStatus": "unverified",
+        "targetVerified": false,
+        "fullAcceptanceMet": false,
+        "latestTargetAssessment": null,
+        "targetTaskAssessmentsCount": 0,
+        "otherCommitAssessmentCount": 1,
+        "hasCandidateEvidence": false,
+        "targetCandidateEvidenceCount": 0,
+        "otherCommitCandidateEvidenceCount": 1
+      }
+    }
+  ],
+  "omissions": {
+    "matchedChangesOmitted": 0,
+    "changesTruncated": 0,
+    "worktreeEntriesOmittedAsUnchanged": 4,
+    "worktreeEntriesTruncated": 0,
+    "differingTaskIdsTruncated": 0
+  },
+  "uncertainties": [],
+  "revision": "<sha256-conditional-read-revision>",
+  "unchanged": false
+}
+```
 
 ## Compatibility and verification
 
